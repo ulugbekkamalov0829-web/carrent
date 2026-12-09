@@ -159,7 +159,10 @@ async def lifespan(app):
         log.exception("Namunaviy ma'lumotlarni qo'shib bo'lmadi")
     log.info("Ma'lumotlar bazasi tayyor: %s", settings.DB_PATH)
     persist.start()
+    from . import usersync
+    usersync.start()    # Supabase'da users_view jadvalini yangilab turadi (faqat ko'rish uchun)
     yield
+    usersync.stop()
     persist.stop()
 
 

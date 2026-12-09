@@ -55,6 +55,8 @@ class Settings:
     SUPABASE_SERVICE_KEY: str = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
     SUPABASE_BUCKET: str = os.getenv("SUPABASE_BUCKET", "carrent-data").strip()
     BACKUP_EVERY_SEC: int = int(os.getenv("BACKUP_EVERY_SEC", "20"))
+    # Foydalanuvchilar ro'yxatini Supabase jadvaliga (users_view) nusxalash oralig'i, soniya
+    USERS_SYNC_SEC: int = int(os.getenv("USERS_SYNC_SEC", "30"))
 
     # Cheklovlar
     MAX_IMAGE_MB: int = 8            # brauzer suratni oldindan kichraytiradi; server baribir qayta kodlaydi

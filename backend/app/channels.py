@@ -171,7 +171,8 @@ def _relay_send(to: str, subject: str, body: str, log_id: int | None = None) -> 
     payload = json.dumps({"token": settings.EMAIL_RELAY_TOKEN, "to": to, "subject": subject, "body": body,
                           "name": settings.SMTP_FROM.split("<")[0].strip() or "CarRent"}).encode()
     req = urllib.request.Request(settings.EMAIL_RELAY_URL, data=payload, method="POST",
-                                 headers={"Content-Type": "text/plain;charset=utf-8"})
+                                 headers={"Content-Type": "text/plain;charset=utf-8",
+                                          "User-Agent": "Mozilla/5.0 (compatible; CarRent/1.0)", "Accept": "application/json,*/*"})
     try:
         with urllib.request.urlopen(req, timeout=25) as r:   # Apps Script 302 bilan javob sahifasiga yo'naltiradi — urllib o'zi ergashadi
             raw = r.read().decode("utf-8", "replace")
@@ -182,8 +183,21 @@ def _relay_send(to: str, subject: str, body: str, log_id: int | None = None) -> 
         if not res.get("ok"):
             raise RuntimeError(str(res.get("error") or "relay error"))
     except Exception as exc:
-        log.warning("Email (ko'prik) yuborilmadi (%s): %s", to.split("@")[-1], type(exc).__name__)
-        err = f"{type(exc).__name__}: {exc}"[:200]
+        detail = type(exc).__name__
+        if isinstance(exc, urllib.error.HTTPError):
+            try:
+                snippet = exc.read(300).decode("utf-8", "replace")
+            except Exception:
+                snippet = ""
+            detail = f"HTTPError {exc.code} {exc.reason}"
+            if exc.code in (401, 403):
+                detail += " — Apps Script deploy 'Who has access: Anyone' bo'lishi kerak (Google Workspace akkaunt bo'lsa admin ruxsati kerak)"
+            elif exc.code == 404:
+                detail += " — EMAIL_RELAY_URL noto'g'ri yoki deploy o'chirilgan; /exec bilan tugaydigan joriy Web app URL ni qo'ying"
+            if snippet:
+                detail += " | " + " ".join(snippet.split())[:120]
+        log.warning("Email (ko'prik) yuborilmadi (%s): %s", to.split("@")[-1], detail)
+        err = (detail if isinstance(exc, urllib.error.HTTPError) else f"{type(exc).__name__}: {exc}")[:300]
         if log_id:
             _update_log(log_id, "failed", err)
         return {"status": "failed", "error": err}

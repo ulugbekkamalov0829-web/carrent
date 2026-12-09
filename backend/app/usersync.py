@@ -4,6 +4,8 @@
 - Parol hash'i, avatar, bildirishnoma sozlamalari NUSXALANMAYDI.
 - Server yonganda barcha foydalanuvchilar yuklanadi, keyin har USERS_SYNC_SEC soniyada o'zgarish bo'lsa yangilanadi
   (ro'yxatdan o'tish, email tasdiqlash, profil o'zgarishi — hammasi shu yerda ushlanadi).
+- Shuningdek Authentication > Users ro'yxatiga ham yaratiladi (Admin API; parolsiz, xat yuborilmaydi, saytga kirishga ta'siri yo'q).
+  Faqat yaratish: mavjud Auth foydalanuvchisi o'zgartirilmaydi va o'chirilmaydi.
 - O'chirilgan akkauntlar deleted_at ustuni bilan ko'rinadi; Supabase'dan hech narsa o'chirilmaydi.
 - Jadvalni bir marta yaratish: backend/scripts/supabase_users.sql (Supabase > SQL Editor).
 """
@@ -19,7 +21,7 @@ from .db import get_db
 
 log = logging.getLogger("carrent.usersync")
 _stop = threading.Event()
-_state = {"sig": None, "last_ok": None, "last_error": None, "count": 0}
+_state = {"sig": None, "last_ok": None, "last_error": None, "auth_error": None, "count": 0}
 _lock = threading.Lock()
 _TABLE = "users_view"
 
@@ -62,6 +64,51 @@ def _post(rows: list[dict]) -> None:
     urllib.request.urlopen(req, timeout=30).read()
 
 
+_auth_known: set | None = None   # Supabase Auth'da allaqachon bor emaillar (kichik harfda)
+
+
+def _auth_req(method: str, path: str, body: dict | None = None):
+    key = settings.SUPABASE_SERVICE_KEY
+    headers = {"apikey": key, "Content-Type": "application/json"}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{settings.SUPABASE_URL}/auth/v1/{path}", data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else {}
+
+
+def _auth_load_known() -> set:
+    known, page = set(), 1
+    while True:
+        res = _auth_req("GET", f"admin/users?page={page}&per_page=1000")
+        users = res.get("users", []) if isinstance(res, dict) else []
+        known.update((u.get("email") or "").lower() for u in users)
+        if len(users) < 1000:
+            return known
+        page += 1
+
+
+def _sync_auth(rows: list[dict]) -> None:
+    """Authentication > Users ro'yxatiga yo'q bo'lgan foydalanuvchilarni yaratadi (parolsiz, tasdiqlangan deb)."""
+    global _auth_known
+    if _auth_known is None:
+        _auth_known = _auth_load_known()
+    for r in rows:
+        em = (r["email"] or "").strip().lower()
+        if not em or r["deleted_at"] or em in _auth_known:
+            continue
+        body = {"email": em, "email_confirm": True,
+                "user_metadata": {"full_name": r["full_name"], "carrent_id": r["id"], "phone": r["phone"], "role": r["role"]}}
+        try:
+            _auth_req("POST", "admin/users", body)
+        except urllib.error.HTTPError as e:
+            if e.code != 422:     # 422 = email allaqachon bor; boshqasi — xato
+                raise
+        _auth_known.add(em)
+
+
 def sync_now(force: bool = False) -> bool:
     if not enabled():
         return False
@@ -73,6 +120,13 @@ def sync_now(force: bool = False) -> bool:
                 return True
             for i in range(0, len(rows), 500):
                 _post(rows[i:i + 500])
+            try:
+                _sync_auth(rows)
+            except Exception as e:     # Auth xatosi jadval nusxasiga xalaqit bermasin; keyingi siklda qayta uriniladi
+                _state["auth_error"] = (f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__)
+                log.warning("Auth ro'yxatiga qo'shishda xato: %s", _state["auth_error"])
+                return False
+            _state["auth_error"] = None
             _state.update(sig=sig, last_ok=True, last_error=None, count=len(rows))
             log.info("Foydalanuvchilar Supabase'ga nusxalandi: %d ta", len(rows))
             return True
@@ -110,4 +164,4 @@ def stop() -> None:
 
 
 def status() -> dict:
-    return {"enabled": enabled(), "last_ok": _state["last_ok"], "last_error": _state["last_error"], "count": _state["count"]}
+    return {"enabled": enabled(), "last_ok": _state["last_ok"], "last_error": _state["last_error"], "auth_error": _state["auth_error"], "count": _state["count"]}
